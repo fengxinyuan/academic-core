@@ -261,6 +261,12 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
         .bilingual-col {
             min-width: 0;
         }
+        .bilingual-orig > :first-child, .bilingual-trans > :first-child {
+            margin-top: 0;
+        }
+        .bilingual-orig > :last-child, .bilingual-trans > :last-child {
+            margin-bottom: 0;
+        }
         .bilingual-orig {
             position: relative;
             min-width: 0;
@@ -611,6 +617,7 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
             document.body.className = `mode-${mode} ${currentTheme}`.trim();
             const sel = document.getElementById('view-mode-select');
             if (sel && sel.value !== mode) sel.value = mode;
+            if (typeof window._syncTocLanguage === 'function') window._syncTocLanguage(mode);
             try { localStorage.setItem('academic_view_mode', mode); } catch(e){}
         }
 
@@ -856,24 +863,47 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
             }
             highlightCodeBlocks();
 
-            // 自动构建浮动大纲目录 (TOC)
+            // 自动构建浮动大纲目录 (TOC)：双语卡片内自动去重，随阅读模式切换中/英文标题与锚点
             const headings = Array.from(contentEl.querySelectorAll('h1, h2, h3'));
             const tocList = document.getElementById('toc-list');
             const tocToggle = document.getElementById('toc-toggle');
+            const tocItems = [];
             if (headings.length >= 2 && tocList && tocToggle) {
                 headings.forEach((h, idx) => {
                     if (!h.id) h.id = `heading-${idx}`;
+                    const origCol = h.closest('.bilingual-orig');
+                    const pairEl = h.closest('.bilingual-pair');
+                    if (origCol && pairEl && pairEl.querySelector('.bilingual-trans h1, .bilingual-trans h2, .bilingual-trans h3')) {
+                        return;
+                    }
+                    const transCol = h.closest('.bilingual-trans');
+                    const origSibling = (transCol && pairEl) ? pairEl.querySelector('.bilingual-orig h1, .bilingual-orig h2, .bilingual-orig h3') : null;
+                    if (origSibling && !origSibling.id) origSibling.id = `${h.id}-orig`;
+
                     const a = document.createElement('a');
                     a.href = `#${h.id}`;
                     a.className = `toc-item toc-${h.tagName.toLowerCase()}`;
-                    a.textContent = h.textContent.trim();
+                    a.dataset.transTitle = h.textContent.trim();
+                    a.dataset.transId = h.id;
+                    a.dataset.origTitle = origSibling ? origSibling.textContent.trim() : a.dataset.transTitle;
+                    a.dataset.origId = origSibling ? origSibling.id : h.id;
+                    a.textContent = document.body.classList.contains('mode-orig-only') ? a.dataset.origTitle : a.dataset.transTitle;
                     a.onclick = () => {
                         if (window.innerWidth < 1100) document.getElementById('toc-drawer')?.classList.remove('open');
                     };
                     tocList.appendChild(a);
+                    tocItems.push(a);
                 });
-                tocToggle.style.display = 'inline-flex';
+                if (tocItems.length >= 2) tocToggle.style.display = 'inline-flex';
             }
+
+            window._syncTocLanguage = (mode) => {
+                const useOrig = mode === 'orig-only';
+                tocItems.forEach(a => {
+                    a.textContent = useOrig ? (a.dataset.origTitle || a.textContent) : (a.dataset.transTitle || a.textContent);
+                    a.href = `#${useOrig ? (a.dataset.origId || '') : (a.dataset.transId || '')}`;
+                });
+            };
         });
 
         function toggleToc() {

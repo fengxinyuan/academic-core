@@ -586,6 +586,7 @@ def test_12_compact_toolbar_and_paper_refs_skip():
     assert 'id="view-mode-select"' in html_out
     assert 'id="settings-popover"' in html_out
     assert "academic_theme" in html_out and "academic_view_mode" in html_out
+    assert "_syncTocLanguage" in html_out
 
     # 2. 论文参考文献自动剥离与原样保留
     paper_md = (
