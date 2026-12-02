@@ -7,6 +7,7 @@ EPUB 电子专著 (.epub) 归一化转换器：
 
 import os
 import re
+import html
 import zipfile
 import xml.etree.ElementTree as ET
 from academic_core.converters.base import BaseConverter, NormalizedDocument, PageData
@@ -34,12 +35,14 @@ class EPUBConverter(BaseConverter):
                     raw_bytes = zf.read(hf)
                     raw_text = raw_bytes.decode("utf-8", errors="ignore")
 
-                    # 基础转义与标头替换
-                    text = re.sub(r'<h1[^>]*>([\s\S]*?)</h1>', r'\n# \1\n', raw_text, flags=re.I)
+                    # 剥离 script/style、转换标题与段落，并解码 HTML 实体
+                    text = re.sub(r'<(script|style)[^>]*>[\s\S]*?</\1>', '', raw_text, flags=re.I)
+                    text = re.sub(r'<h1[^>]*>([\s\S]*?)</h1>', r'\n# \1\n', text, flags=re.I)
                     text = re.sub(r'<h2[^>]*>([\s\S]*?)</h2>', r'\n## \1\n', text, flags=re.I)
                     text = re.sub(r'<h3[^>]*>([\s\S]*?)</h3>', r'\n### \1\n', text, flags=re.I)
                     text = re.sub(r'<p[^>]*>([\s\S]*?)</p>', r'\1\n\n', text, flags=re.I)
                     text = re.sub(r'<[^>]+>', '', text)
+                    text = html.unescape(text)
                     text = re.sub(r'\n{3,}', '\n\n', text).strip()
 
                     if text:

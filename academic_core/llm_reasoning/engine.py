@@ -12,8 +12,10 @@ import os
 import re
 import time
 import json
+import random
 import hashlib
 import logging
+import threading
 import requests
 from typing import Optional, List, Dict
 from concurrent.futures import ThreadPoolExecutor
@@ -26,11 +28,13 @@ from academic_core.config import (
     GEMINI_API_KEY,
 )
 from academic_core.llm_reasoning.prompts import get_task_prompt
+from academic_core.llm_reasoning.glossary import GlossaryManager
 from academic_core.math_enhancer.sentinel import (
     isolate_math,
     verify_and_recover_math,
+    split_logical_blocks,
     inject_paragraph_anchors,
-    split_by_paragraph_anchors,
+    align_by_paragraph_anchors,
     strip_paragraph_anchors,
 )
 
@@ -75,6 +79,7 @@ class AcademicLLMEngine:
         self.max_chunk_chars = max(1000, int(max_chunk_chars))
         self.max_workers = max(1, int(max_workers))
         self.chunk_cache_dir = chunk_cache_dir
+        self._thread_local = threading.local()
 
         if self.provider in ("mock", "test"):
             self.api_url = ""
@@ -117,8 +122,11 @@ class AcademicLLMEngine:
             stripped = line.strip()
             if stripped.startswith("```"):
                 in_code = not in_code
-            elif stripped == "$$" and not in_code:
-                in_math = not in_math
+            elif not in_code:
+                if stripped == "$$" or stripped == r"\[":
+                    in_math = not in_math
+                elif stripped == r"\]" and in_math:
+                    in_math = False
 
             if stripped == "" and not in_code and not in_math:
                 if buf:
@@ -148,10 +156,32 @@ class AcademicLLMEngine:
 
         return chunks
 
+    def _get_session(self) -> requests.Session:
+        """线程级 HTTP 连接池复用"""
+        sess = getattr(self._thread_local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._thread_local.session = sess
+        return sess
+
+    @staticmethod
+    def _compute_backoff(attempt: int, resp: Optional[requests.Response] = None) -> float:
+        if resp is not None:
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    return min(60.0, max(1.0, float(retry_after)))
+                except ValueError:
+                    pass
+        return min(30.0, (2 ** attempt) * 2.0 + random.uniform(0.2, 1.5))
+
     def _call_llm_raw(self, system_prompt: str, user_text: str) -> str:
-        """执行单次大模型请求（带指数退避重试与截断检测）"""
+        """执行单次大模型请求（连接池复用 + 429/503 指数退避重试 + 截断检测）"""
         if not self.api_key:
             raise ValueError(f"未配置 {self.provider} 的 API 密钥，请在 .env 或环境变量中设置！")
+
+        session = self._get_session()
+        max_attempts = 4
 
         if self.provider == "gemini":
             url = f"{self.api_url}?key={self.api_key}"
@@ -159,9 +189,9 @@ class AcademicLLMEngine:
                 "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_text}"}]}],
                 "generationConfig": {"temperature": 0.1},
             }
-            for attempt in range(3):
+            for attempt in range(max_attempts):
                 try:
-                    resp = requests.post(url, json=payload, timeout=(15, 150))
+                    resp = session.post(url, json=payload, timeout=(15, 150))
                     if resp.status_code == 200:
                         data = resp.json()
                         cand = (data.get("candidates") or [{}])[0]
@@ -174,11 +204,11 @@ class AcademicLLMEngine:
                     elif resp.status_code in _NON_RETRYABLE_STATUS:
                         raise RuntimeError(f"Gemini HTTP {resp.status_code}: {resp.text}")
                     else:
-                        time.sleep(3 * (attempt + 1))
+                        time.sleep(self._compute_backoff(attempt, resp))
                 except requests.exceptions.RequestException as e:
-                    if attempt == 2:
+                    if attempt == max_attempts - 1:
                         raise e
-                    time.sleep(3 * (attempt + 1))
+                    time.sleep(self._compute_backoff(attempt))
             raise RuntimeError("Gemini 请求重试耗尽")
 
         # OpenAI / DashScope / DeepSeek 兼容格式
@@ -195,9 +225,9 @@ class AcademicLLMEngine:
             "temperature": 0.1,
         }
 
-        for attempt in range(3):
+        for attempt in range(max_attempts):
             try:
-                resp = requests.post(self.api_url, headers=headers, json=payload, timeout=(15, 150))
+                resp = session.post(self.api_url, headers=headers, json=payload, timeout=(15, 150))
                 if resp.status_code == 200:
                     choice = resp.json()["choices"][0]
                     if choice.get("finish_reason") == "length":
@@ -209,13 +239,13 @@ class AcademicLLMEngine:
                 elif resp.status_code in _NON_RETRYABLE_STATUS:
                     raise RuntimeError(f"LLM HTTP {resp.status_code}: {resp.text}")
                 else:
-                    time.sleep(3 * (attempt + 1))
+                    time.sleep(self._compute_backoff(attempt, resp))
             except requests.exceptions.RequestException as e:
-                if attempt == 2:
+                if attempt == max_attempts - 1:
                     raise e
-                time.sleep(3 * (attempt + 1))
+                time.sleep(self._compute_backoff(attempt))
 
-        raise RuntimeError("大模型 API 重试 3 次均失败")
+        raise RuntimeError(f"大模型 API 重试 {max_attempts} 次均失败")
 
     @staticmethod
     def _strip_code_fence(content: str) -> str:
@@ -230,6 +260,17 @@ class AcademicLLMEngine:
             content = content[:-3].strip()
         return content
 
+    @staticmethod
+    def _extract_tail_context(text: str, max_chars: int = 220) -> str:
+        """提取上一分块末尾的非结构性自然语言文本，作为只读上下文指代参考"""
+        blocks = [b for b in split_logical_blocks(text) if not _is_pure_structural_block(b)]
+        if not blocks:
+            return ""
+        tail = blocks[-1]
+        if len(tail) > max_chars:
+            tail = "..." + tail[-max_chars:]
+        return tail
+
     def _process_single_chunk(
         self,
         chunk_text: str,
@@ -239,12 +280,14 @@ class AcademicLLMEngine:
         total_chunks: int,
         use_math_sentinel: bool,
         bilingual: bool,
+        glossary: Optional[dict] = None,
+        prev_context: str = "",
         depth: int = 0,
     ) -> str:
-        """处理单个语义块：支持公式哨兵隔离、段落锚点双语对齐、以及截断自动折半重试"""
+        """处理单个语义块：支持公式哨兵隔离、结构块前置剥离、容错段落锚点双语对齐、以及截断自动折半重试"""
         if self.provider in ("mock", "test"):
             if bilingual:
-                blocks = [b.strip() for b in chunk_text.split("\n\n") if b.strip()]
+                blocks = split_logical_blocks(chunk_text)
                 interleaved = []
                 for b in blocks:
                     if _is_pure_structural_block(b):
@@ -259,12 +302,27 @@ class AcademicLLMEngine:
                 return "\n\n".join(interleaved)
             return chunk_text
 
-        working_text = chunk_text
-        orig_blocks: List[str] = []
+        chunk_prompt = system_prompt
+        if glossary:
+            rel_glossary = GlossaryManager.filter_relevant_glossary(glossary, chunk_text)
+            if rel_glossary:
+                terms_lines = "\n".join([f"- {k} -> {v}" for k, v in rel_glossary.items()])
+                chunk_prompt += f"\n\n【专业术语强制规范表（必须严格遵循）】：\n{terms_lines}"
 
-        # 1. 双语模式注入 1:1 段落对齐锚点（原文本身保存一份纯净副本）
+        all_blocks: List[str] = []
+        trans_indices: List[int] = []
+        trans_orig_blocks: List[str] = []
+
+        # 1. 双语模式：前置剥离纯公式/纯图片等结构块，仅对自然语言段落注入 1:1 段落对齐锚点
         if bilingual:
-            working_text, orig_blocks = inject_paragraph_anchors(working_text)
+            all_blocks = split_logical_blocks(chunk_text)
+            trans_indices = [i for i, b in enumerate(all_blocks) if not _is_pure_structural_block(b)]
+            if not trans_indices:
+                return "\n\n".join(all_blocks)
+            trans_orig_blocks = [all_blocks[i] for i in trans_indices]
+            working_text, trans_orig_blocks = inject_paragraph_anchors("\n\n".join(trans_orig_blocks))
+        else:
+            working_text = chunk_text
 
         # 2. 公式物理哨兵隔离（在锚点之后，防止破坏公式）
         math_tokens: Dict[str, str] = {}
@@ -272,23 +330,33 @@ class AcademicLLMEngine:
             working_text, math_tokens = isolate_math(working_text)
 
         chunk_tag = f"（第 {chunk_idx + 1}/{total_chunks} 部分）" if total_chunks > 1 else ""
-        user_msg = f"=== 原始学术素材（文档：{doc_name}{chunk_tag}） ===\n{working_text}"
+        ctx_prefix = ""
+        if prev_context:
+            ctx_prefix = (
+                f"=== 前文只读语境（仅供代词指代与术语衔接参考，严禁重复翻译输出） ===\n"
+                f"{prev_context}\n\n"
+            )
+        user_msg = f"{ctx_prefix}=== 原始学术素材（文档：{doc_name}{chunk_tag}） ===\n{working_text}"
 
         try:
-            out = self._call_llm_raw(system_prompt, user_msg)
+            out = self._call_llm_raw(chunk_prompt, user_msg)
         except LLMTruncatedError:
             # 截断自动折半重试（最多递归拆 3 次）
             if depth < 3 and len(chunk_text) > 800:
                 logger.warning(f"分块 {chunk_idx + 1} 输出截断，自动折半重试 (depth={depth + 1})...")
                 sub_chunks = self._split_into_chunks(chunk_text, max_chars=len(chunk_text) // 2)
                 if len(sub_chunks) > 1:
-                    parts = [
-                        self._process_single_chunk(
-                            sc, system_prompt, doc_name, chunk_idx, total_chunks,
-                            use_math_sentinel, bilingual, depth + 1
+                    parts = []
+                    sub_prev = prev_context
+                    for sc in sub_chunks:
+                        parts.append(
+                            self._process_single_chunk(
+                                sc, system_prompt, doc_name, chunk_idx, total_chunks,
+                                use_math_sentinel, bilingual, glossary=glossary,
+                                prev_context=sub_prev, depth=depth + 1
+                            )
                         )
-                        for sc in sub_chunks
-                    ]
+                        sub_prev = self._extract_tail_context(sc)
                     return "\n\n".join(parts)
             raise
 
@@ -300,31 +368,45 @@ class AcademicLLMEngine:
             if missing > 0:
                 logger.warning(f"分块 {chunk_idx + 1} 检测到 {missing} 处公式被模型遗漏，已自动兜底找回。")
 
-        # 4. 组装 1:1 精准双语对照 (左右分栏卡片)
-        if bilingual and orig_blocks:
-            trans_blocks = split_by_paragraph_anchors(out, len(orig_blocks))
-            if trans_blocks is not None:
-                paired = []
-                for orig_b, trans_b in zip(orig_blocks, trans_blocks):
-                    if _is_pure_structural_block(orig_b):
-                        paired.append(orig_b)
+        # 4. 组装 1:1 精准双语对照 (左右分栏卡片 + 结构块原位回插 + 局部缺失锚点容错)
+        if bilingual and trans_orig_blocks:
+            aligned_pairs = align_by_paragraph_anchors(out, trans_orig_blocks)
+            if aligned_pairs is not None:
+                result_parts: List[str] = []
+                trans_set = set(trans_indices)
+                pair_idx = 0
+                skip_trans = 0
+                for idx, blk in enumerate(all_blocks):
+                    if idx not in trans_set:
+                        result_parts.append(blk)
                     else:
-                        paired.append(
-                            f'<div class="bilingual-pair">\n'
-                            f'<div class="bilingual-orig">\n\n{orig_b}\n\n</div>\n'
-                            f'<div class="bilingual-trans">\n\n{trans_b}\n\n</div>\n'
-                            f'</div>'
-                        )
-                return "\n\n".join(paired)
+                        if skip_trans > 0:
+                            skip_trans -= 1
+                            continue
+                        if pair_idx < len(aligned_pairs):
+                            orig_p, trans_p = aligned_pairs[pair_idx]
+                            pair_idx += 1
+                            skip_trans = max(0, len(orig_p.split("\n\n")) - 1)
+                            result_parts.append(
+                                f'<div class="bilingual-pair">\n'
+                                f'<div class="bilingual-orig">\n\n{orig_p}\n\n</div>\n'
+                                f'<div class="bilingual-trans">\n\n{trans_p}\n\n</div>\n'
+                                f'</div>'
+                            )
+                return "\n\n".join(result_parts)
             else:
-                # 降级：锚点不完整时做块级对照，保证零内容丢失
+                # 兜底降级：锚点完全丢失时对非结构段落做块级对照，结构块仍单独保留
                 clean_trans = strip_paragraph_anchors(out)
-                return (
+                orig_prose = "\n\n".join(trans_orig_blocks)
+                struct_blocks = [b for i, b in enumerate(all_blocks) if i not in set(trans_indices)]
+                out_parts = [
                     f'<div class="bilingual-pair">\n'
-                    f'<div class="bilingual-orig">\n\n{chunk_text}\n\n</div>\n'
+                    f'<div class="bilingual-orig">\n\n{orig_prose}\n\n</div>\n'
                     f'<div class="bilingual-trans">\n\n{clean_trans}\n\n</div>\n'
                     f'</div>'
-                )
+                ]
+                out_parts.extend(struct_blocks)
+                return "\n\n".join(out_parts)
 
         return strip_paragraph_anchors(out)
 
@@ -355,10 +437,6 @@ class AcademicLLMEngine:
         is_mock = self.provider in ("mock", "test")
         system_prompt = get_task_prompt(task_key, target_lang=target_lang) if not is_mock else ""
 
-        if glossary and not is_mock:
-            terms_lines = "\n".join([f"- {k} -> {v}" for k, v in glossary.items()])
-            system_prompt += f"\n\n【专业术语强制规范表（必须严格遵循）】：\n{terms_lines}"
-
         if bilingual and not is_mock:
             system_prompt += (
                 "\n\n【双语锚点规范】：输入文本包含 `PARA0ZZZ`、`PARA1ZZZ` 等段落锚点。"
@@ -367,10 +445,12 @@ class AcademicLLMEngine:
 
         chunks = self._split_into_chunks(raw_content, max_chars=self.max_chunk_chars)
         total_chunks = len(chunks)
+        glossary_sig = json.dumps(glossary or {}, sort_keys=True, ensure_ascii=False)
 
         def _execute_with_chunk_cache(idx: int, txt: str) -> str:
+            prev_ctx = self._extract_tail_context(chunks[idx - 1]) if idx > 0 else ""
             chunk_hash = hashlib.sha256(
-                f"{self.provider}_{self.model}_{target_lang}_{bilingual}_{use_math_sentinel}_{doc_name}_{idx}_{txt}_{system_prompt}".encode("utf-8")
+                f"{self.provider}_{self.model}_{target_lang}_{bilingual}_{use_math_sentinel}_{doc_name}_{idx}_{txt}_{system_prompt}_{glossary_sig}".encode("utf-8")
             ).hexdigest()[:16]
             cache_file = os.path.join(self.chunk_cache_dir, f"{doc_name or 'doc'}_chunk_{idx:03d}_{chunk_hash}.json")
             if resume and os.path.exists(cache_file):
@@ -384,7 +464,10 @@ class AcademicLLMEngine:
                     pass
 
             res = self._process_single_chunk(
-                txt, system_prompt, doc_name, idx, total_chunks, use_math_sentinel, bilingual
+                txt, system_prompt, doc_name, idx, total_chunks,
+                use_math_sentinel, bilingual,
+                glossary=None if is_mock else glossary,
+                prev_context="" if is_mock else prev_ctx,
             )
 
             try:

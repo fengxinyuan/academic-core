@@ -69,8 +69,18 @@ class GlossaryManager:
             merged.setdefault("linear operator", "线性算子")
             return merged
 
-        sample_snippet = raw_text[:3500]
-        candidates = GlossaryManager.extract_candidate_terms(sample_snippet, max_candidates=20)
+        if len(raw_text) <= 4500:
+            sample_snippet = raw_text
+        else:
+            mid = len(raw_text) // 2
+            sample_snippet = (
+                raw_text[:1500]
+                + "\n\n[...]\n\n"
+                + raw_text[max(0, mid - 750): min(len(raw_text), mid + 750)]
+                + "\n\n[...]\n\n"
+                + raw_text[-1500:]
+            )
+        candidates = GlossaryManager.extract_candidate_terms(raw_text, max_candidates=25)
         cands_str = ", ".join(candidates) if candidates else "根据文本自动提取"
 
         prompt = (
@@ -99,3 +109,16 @@ class GlossaryManager:
             logger.warning(f"自动术语生成异常，回退使用基础术语: {e}")
 
         return merged
+
+    @staticmethod
+    def filter_relevant_glossary(glossary: Optional[dict], text: str, threshold: int = 15) -> Dict[str, str]:
+        """
+        当术语表较大时，仅筛选当前文本分块中实际出现的术语，节省 Token 并提升模型遵循率。
+        """
+        if not glossary:
+            return {}
+        if len(glossary) <= threshold:
+            return dict(glossary)
+        text_lower = text.lower()
+        filtered = {k: v for k, v in glossary.items() if k.lower() in text_lower}
+        return filtered if filtered else dict(list(glossary.items())[:threshold])

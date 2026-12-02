@@ -5,7 +5,7 @@
 
 import os
 import re
-from typing import List, Dict
+from typing import List, Dict, Optional
 from academic_core.exporters.chrome_pdf_printer import ChromePDFPrinter
 
 class MonographBinder:
@@ -17,7 +17,8 @@ class MonographBinder:
         sections: List[Dict[str, str]],
         output_pdf_path: str,
         book_title: str = "高等学术讲义全集",
-        book_subtitle: str = ""
+        book_subtitle: str = "",
+        assets_dir: Optional[str] = None,
     ) -> str:
         """
         sections: [{"title": "第一讲...", "content": "..."}, ...]
@@ -42,5 +43,5 @@ class MonographBinder:
             book_md.append("\n\n---\n")
 
         full_content = "\n".join(book_md)
-        return self.printer.print_markdown(full_content, output_pdf_path, title=book_title)
+        return self.printer.print_markdown(full_content, output_pdf_path, title=book_title, assets_dir=assets_dir)
 

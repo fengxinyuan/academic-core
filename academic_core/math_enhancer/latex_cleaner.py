@@ -76,7 +76,7 @@ class LatexCleaner:
         )
 
         def _is_inside_math(pos: int) -> bool:
-            prefix = text[:pos]
+            prefix = text[:pos].replace(r'\$', '  ')
             if prefix.count('$$') % 2 == 1:
                 return True
             without_blocks = prefix.replace('$$', '')
@@ -160,6 +160,20 @@ class LatexCleaner:
 
         return text
 
+    @staticmethod
+    def normalize_delimiters(text: str) -> str:
+        """
+        将 LaTeX 标准 \\[ ... \\] 与 \\( ... \\) 定界符统一转换为 Markdown/KaTeX 兼容的 $$...$$ 与 $...$，
+        防止 marked.js 解析时把 \\[ / \\( 当成转义字符吞掉反斜杠。
+        """
+        text = re.sub(
+            r'\\\[([\s\S]*?)\\\]',
+            lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n" if "\n" in m.group(1) else f"$${m.group(1).strip()}$$",
+            text,
+        )
+        text = re.sub(r'\\\(([^\n\r]*?)\\\)', lambda m: f"${m.group(1).strip()}$", text)
+        return text
+
     @classmethod
     def clean(cls, markdown_text: str) -> str:
         """
@@ -181,6 +195,7 @@ class LatexCleaner:
         res = re.sub(r'```[\s\S]*?```', _mask_code, markdown_text)
         res = re.sub(r'`[^`\n]+`', _mask_code, res)
 
+        res = cls.normalize_delimiters(res)
         res = cls.simplify_single_cell_arrays(res)
         res = cls.wrap_bare_latex_environments(res)
         res = cls.fix_chinese_punctuation_in_math(res)

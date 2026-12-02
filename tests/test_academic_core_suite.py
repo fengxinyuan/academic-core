@@ -527,6 +527,56 @@ def test_10_general_code_currency_and_inline_matrix_rendering():
             os.remove(temp_pdf)
 
 
+def test_11_engine_anchor_tolerance_delimiters_and_toc():
+    print("\n[测试 11/11] 锚点容错对齐、\\[...\\]定界符归一化、术语过滤与 TOC 导出...", flush=True)
+    from academic_core.math_enhancer import align_by_paragraph_anchors
+    from academic_core.llm_reasoning.glossary import GlossaryManager
+    from academic_core.exporters.templates import build_html_template
+
+    # 1. \[...\] 与 \(...\) 隔离和 LatexCleaner 归一化
+    tex_mixed = r"设 \(x \in V\)，满足：\n\[\nAx = \lambda x\n\]\n价格为 \$99。"
+    iso, tok = isolate_math(tex_mixed)
+    assert len(tok) == 2
+    assert recover_math(iso, tok) == tex_mixed
+    cleaned = LatexCleaner.clean(tex_mixed)
+    assert "$x \\in V$" in cleaned and "$$" in cleaned
+
+    # 2. 容错段落锚点对齐（缺失 PARA1ZZZ，仅局部合并 P1+P2，P0 与 P3 保持 1:1）
+    orig_blocks = ["P0", "P1", "P2", "P3"]
+    partial_trans = "PARA0ZZZ\n译0\n\nPARA1ZZZ\n译1与译2\n\nPARA3ZZZ\n译3"
+    aligned = align_by_paragraph_anchors(partial_trans, orig_blocks)
+    assert aligned == [("P0", "译0"), ("P1\n\nP2", "译1与译2"), ("P3", "译3")]
+
+    # 3. 术语表按块动态过滤
+    big_glossary = {f"term{i}": f"术语{i}" for i in range(20)}
+    big_glossary["Adjoint Operator"] = "伴随算子"
+    filtered = GlossaryManager.filter_relevant_glossary(big_glossary, "We study the adjoint operator here.")
+    assert "Adjoint Operator" in filtered and len(filtered) < len(big_glossary)
+
+    # 4. HTML 模板包含 TOC 与标题转义
+    html_out = build_html_template("# 第一章\n\n## 1.1 节\n\n正文", title='Matrix <Test>')
+    assert "toc-drawer" in html_out
+    assert "Matrix &lt;Test&gt;" in html_out
+
+    # 5. split_logical_blocks 保护含空行的块级公式不被拆断
+    from academic_core.math_enhancer import split_logical_blocks
+    multi_math = "前文。\n\n$$\na = 1\n\nb = 2\n$$\n\n后文。"
+    blocks = split_logical_blocks(multi_math)
+    assert len(blocks) == 3
+    assert blocks[1].startswith("$$") and blocks[1].endswith("$$")
+
+    # 6. 内置离线代码高亮与 YAML 引号转义
+    assert "highlightCodeBlocks" in html_out
+    temp_md_dir = tempfile.mkdtemp(prefix="test_yaml_esc_")
+    try:
+        yaml_md = os.path.join(temp_md_dir, "q.md")
+        get_exporter("md").export("正文", yaml_md, title='Matrix "Theory"')
+        with open(yaml_md, "r", encoding="utf-8-sig") as fp:
+            assert 'title: "Matrix \\"Theory\\""' in fp.read()
+    finally:
+        shutil.rmtree(temp_md_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     test_1_converters()
     test_2_vision_ocr_and_mineru_assembly()
@@ -538,4 +588,5 @@ if __name__ == "__main__":
     test_8_pipeline_e2e_bilingual_paper()
     test_9_glossary_and_chunk_cache()
     test_10_general_code_currency_and_inline_matrix_rendering()
-    print("\n🎉 academic_core 2.1 全部 10 大核心端到端测试通过，0 缺陷！")
+    test_11_engine_anchor_tolerance_delimiters_and_toc()
+    print("\n🎉 academic_core 2.1 全部 11 大核心端到端测试通过，0 缺陷！")

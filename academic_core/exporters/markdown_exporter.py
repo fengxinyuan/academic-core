@@ -28,13 +28,15 @@ class MarkdownExporter:
             title = title_m.group(1).strip() if title_m else os.path.splitext(os.path.basename(output_path))[0]
 
         meta_dict = metadata or {}
+        safe_title = str(title).replace('"', '\\"')
         yaml_lines = [
             "---",
-            f'title: "{title}"',
+            f'title: "{safe_title}"',
             f'date: "{datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}"',
         ]
         for k, v in meta_dict.items():
-            yaml_lines.append(f'{k}: "{v}"')
+            safe_v = str(v).replace('"', '\\"')
+            yaml_lines.append(f'{k}: "{safe_v}"')
         yaml_lines.append("---\n\n")
 
         full_text = markdown_text

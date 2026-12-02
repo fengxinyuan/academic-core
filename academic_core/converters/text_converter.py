@@ -46,25 +46,31 @@ class TextConverter(BaseConverter):
         if r"\end{document}" in text:
             text = text.split(r"\end{document}", 1)[0]
 
-        # 3. 剥离行内注释 %
+        # 3. 剥离行内注释 % 与常见导言/标题元命令
         text = re.sub(r'(?<!\\)%.*$', '', text, flags=re.MULTILINE)
+        text = re.sub(r'\\(?:maketitle|author\{[^}]*\}|date\{[^}]*\})', '', text)
 
         # 4. 转换章节标题
-        text = re.sub(r'\\section\*?\{([^}]+)\}', r'# \1', text)
-        text = re.sub(r'\\subsection\*?\{([^}]+)\}', r'## \1', text)
-        text = re.sub(r'\\subsubsection\*?\{([^}]+)\}', r'### \1', text)
+        text = re.sub(r'\\section\*?\{([^}]+)\}', r'\n\n# \1\n\n', text)
+        text = re.sub(r'\\subsection\*?\{([^}]+)\}', r'\n\n## \1\n\n', text)
+        text = re.sub(r'\\subsubsection\*?\{([^}]+)\}', r'\n\n### \1\n\n', text)
 
         # 5. 转换摘要 Abstract
-        text = re.sub(r'\\begin\{abstract\}([\s\S]*?)\\end\{abstract\}', r'> **摘要**：\1\n', text)
+        text = re.sub(r'\\begin\{abstract\}([\s\S]*?)\\end\{abstract\}', lambda m: f"\n\n> **摘要**：{m.group(1).strip()}\n\n", text)
 
-        # 6. 标准化数学环境
-        # \[ ... \] -> $$ ... $$ 与 \( ... \) -> $ ... $
-        text = re.sub(r'\\\[([\s\S]*?)\\\]', r'$$\n\1\n$$', text)
-        text = re.sub(r'\\\(([\s\S]*?)\\\)', r'$\1$', text)
-        # \begin{equation} -> $$
-        text = re.sub(r'\\begin\{(?:equation|displaymath)\*?\}([\s\S]*?)\\end\{(?:equation|displaymath)\*?\}', r'$$\n\1\n$$', text)
-        # \begin{align} -> \begin{aligned} 供 KaTeX 渲染
-        text = re.sub(r'\\begin\{align\*?\}([\s\S]*?)\\end\{align\*?\}', r'$$\n\\begin{aligned}\1\\end{aligned}\n$$', text)
+        # 6. 标准化数学环境（确保块级公式前后有空行、内部首尾无多余空行）
+        text = re.sub(r'\\\[([\s\S]*?)\\\]', lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n", text)
+        text = re.sub(r'\\\(([\s\S]*?)\\\)', lambda m: f"${m.group(1).strip()}$", text)
+        text = re.sub(
+            r'\\begin\{(?:equation|displaymath)\*?\}([\s\S]*?)\\end\{(?:equation|displaymath)\*?\}',
+            lambda m: f"\n\n$$\n{m.group(1).strip()}\n$$\n\n",
+            text,
+        )
+        text = re.sub(
+            r'\\begin\{align\*?\}([\s\S]*?)\\end\{align\*?\}',
+            lambda m: f"\n\n$$\n\\begin{{aligned}}\n{m.group(1).strip()}\n\\end{{aligned}}\n$$\n\n",
+            text,
+        )
         # 列表环境 \begin{itemize/enumerate} + \item -> Markdown 列表
         text = re.sub(r'\\(?:begin|end)\{(?:itemize|enumerate)\}', '', text)
         text = re.sub(r'^[ \t]*\\item\s*', '- ', text, flags=re.MULTILINE)

@@ -135,6 +135,7 @@ class AcademicPipeline:
                 existing_glossary=glossary,
             )
             try:
+                os.makedirs(output_dir, exist_ok=True)
                 g_path = os.path.join(output_dir, f"{base_name}_glossary.json")
                 with open(g_path, "w", encoding="utf-8") as gfp:
                     json.dump(glossary, gfp, ensure_ascii=False, indent=2)
@@ -287,7 +288,13 @@ class AcademicPipeline:
         if merge_monograph and sections:
             logger.info(f"正在构建专著大合订本 ({len(sections)} 篇): {monograph_title}...")
             book_pdf = os.path.join(output_dir, f"{monograph_title}.pdf")
-            self.binder.bind_to_book(sections, book_pdf, book_title=monograph_title)
+            md_assets_dir = os.path.join(output_dir, "md")
+            self.binder.bind_to_book(
+                sections,
+                book_pdf,
+                book_title=monograph_title,
+                assets_dir=md_assets_dir if os.path.isdir(md_assets_dir) else None,
+            )
             logger.info(f"专著大合订本已生成: {book_pdf}")
 
         return results

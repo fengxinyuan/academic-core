@@ -11,6 +11,7 @@
 
 import os
 import re
+import html as _html
 import json
 import base64
 import mimetypes
@@ -191,6 +192,8 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
         .bilingual-orig {
             position: relative;
+            min-width: 0;
+            overflow-wrap: break-word;
             margin: 0;
             padding: 10px 14px;
             background-color: var(--orig-bg);
@@ -206,6 +209,8 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
         }
         .bilingual-trans {
             position: relative;
+            min-width: 0;
+            overflow-wrap: break-word;
             margin: 0;
             padding: 10px 14px;
             background-color: var(--trans-bg);
@@ -330,6 +335,14 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
             font-family: "JetBrains Mono", Consolas, monospace;
             font-size: 0.9em;
         }
+        .hl-kw { color: #7c3aed; font-weight: 600; }
+        .hl-str { color: #059669; }
+        .hl-cmt { color: #64748b; font-style: italic; }
+        .hl-num { color: #d97706; }
+        body.theme-dark .hl-kw { color: #c084fc; }
+        body.theme-dark .hl-str { color: #34d399; }
+        body.theme-dark .hl-cmt { color: #94a3b8; }
+        body.theme-dark .hl-num { color: #fbbf24; }
 
         .math-block-container {
             margin: 1.2em 0;
@@ -359,9 +372,72 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
             }
         }
 
+        /* 浮动大纲目录 (TOC) */
+        .toc-toggle {
+            position: fixed;
+            left: 16px;
+            bottom: 24px;
+            z-index: 1001;
+            padding: 7px 12px;
+            border-radius: 999px;
+            border: 1px solid var(--border-color);
+            background: var(--container-bg);
+            color: var(--text-color);
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.10);
+            display: none;
+        }
+        .toc-toggle:hover {
+            border-color: var(--accent-color);
+            color: var(--accent-color);
+        }
+        .toc-drawer {
+            position: fixed;
+            left: 16px;
+            bottom: 64px;
+            width: 270px;
+            max-height: 65vh;
+            overflow-y: auto;
+            z-index: 1001;
+            padding: 12px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--border-color);
+            background: var(--container-bg);
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+            display: none;
+            font-size: 12.5px;
+            line-height: 1.5;
+        }
+        .toc-drawer.open { display: block; }
+        .toc-drawer-title {
+            font-weight: 700;
+            margin-bottom: 8px;
+            padding-bottom: 6px;
+            border-bottom: 1px solid var(--border-color);
+            color: var(--text-color);
+        }
+        .toc-item {
+            display: block;
+            color: var(--text-en);
+            text-decoration: none;
+            padding: 3px 4px;
+            border-radius: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .toc-item:hover {
+            background: var(--card-hover);
+            color: var(--accent-color);
+        }
+        .toc-item.toc-h2 { padding-left: 12px; }
+        .toc-item.toc-h3 { padding-left: 24px; font-size: 11.8px; opacity: 0.88; }
+
         @media print {
             body { background: #fff !important; }
-            .toolbar { display: none !important; }
+            .toolbar, .toc-toggle, .toc-drawer { display: none !important; }
             .container {
                 max-width: 100% !important;
                 padding: 0 !important;
@@ -372,17 +448,32 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
                 size: A4;
                 margin: 18mm 15mm 18mm 15mm;
             }
+            p, .bilingual-orig, .bilingual-trans {
+                orphans: 3;
+                widows: 3;
+            }
             .bilingual-pair {
                 grid-template-columns: 1fr 1fr;
-                gap: 16px;
+                gap: 14px;
+                margin: 6px 0;
+                padding: 0;
+            }
+            .bilingual-orig, .bilingual-trans {
+                box-shadow: none !important;
+                background: transparent !important;
+                border: none !important;
+                border-left: 2px solid #cbd5e1 !important;
+                border-radius: 0 !important;
+                padding: 4px 10px;
+            }
+            .bilingual-trans {
+                border-left-color: #2563eb !important;
+            }
+            table, blockquote, img, pre, .math-block-container {
                 page-break-inside: avoid;
                 break-inside: avoid;
             }
-            table, blockquote, img {
-                page-break-inside: avoid;
-                break-inside: avoid;
-            }
-            h1, h2, h3 {
+            h1, h2, h3, h4 {
                 page-break-after: avoid;
                 break-after: avoid;
             }
@@ -417,6 +508,11 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
     </div>
     <div class="container" id="content"></div>
+    <button class="toc-toggle" id="toc-toggle" onclick="toggleToc()">📑 目录</button>
+    <nav class="toc-drawer" id="toc-drawer">
+        <div class="toc-drawer-title">📑 文档大纲</div>
+        <div id="toc-list"></div>
+    </nav>
     <script id="raw-markdown" type="application/json">__RAW_MD_PLACEHOLDER__</script>
     <script>
         let currentFontSize = 14.5;
@@ -479,8 +575,8 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
                 return id;
             });
 
-            // 1. 保护独立 $$...$$
-            processed = processed.replace(/\\$\\$([\\s\\S]*?)\\$\\$/g, (m, code) => {
+            // 1. 保护独立 $$...$$ 与 \\[...\\]
+            const _renderDisplayMath = (code) => {
                 const id = `MATHBLOCK${mathTokens.length}ZZZ`;
                 try {
                     const rendered = katex.renderToString(code.trim(), { displayMode: true, throwOnError: false });
@@ -489,11 +585,12 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
                     mathTokens.push(`<div class="math-block-container">$$${code}$$</div>`);
                 }
                 return id;
-            });
+            };
+            processed = processed.replace(/\\$\\$([\\s\\S]*?)\\$\\$/g, (m, code) => _renderDisplayMath(code));
+            processed = processed.replace(/\\\\\\[([\\s\\S]*?)\\\\\\]/g, (m, code) => _renderDisplayMath(code));
 
-            // 2. 保护行内 $...$ (必须在裸 LaTeX 环境之前，避免内部 \begin{pmatrix} 被提前截断；忽略转义美元符)
-            processed = processed.replace(/(?<!\\\\)(?<!\\$)\\$([^\\$\\n]+?)(?<!\\\\)\\$(?!\\$)/g, (m, code) => {
-                // 如果行内公式包含单格 array 冗余包裹，自动解包简化
+            // 2. 保护行内 $...$ 与 \\(...\\) (必须在裸 LaTeX 环境之前，避免内部 \begin{pmatrix} 被提前截断；忽略转义美元符)
+            const _renderInlineMath = (code) => {
                 const simplified = code.replace(/\\\\begin\\{array\\}\\s*\\{[ \\t]*[rcl][ \\t]*\\}\\s*\\{([\\s\\S]*?)\\}\\s*\\\\end\\{array\\}/, '$1');
                 const id = `MATHINLINE${mathTokens.length}ZZZ`;
                 try {
@@ -503,7 +600,9 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
                     mathTokens.push(`$${code}$`);
                 }
                 return id;
-            });
+            };
+            processed = processed.replace(/(?<!\\\\)(?<!\\$)\\$([^\\$\\n]+?)(?<!\\\\)\\$(?!\\$)/g, (m, code) => _renderInlineMath(code));
+            processed = processed.replace(/\\\\\\(([^\\n\\r]*?)\\\\\\)/g, (m, code) => _renderInlineMath(code));
 
             // 保护未包裹定界符的裸 LaTeX 数学环境 (如未加 $ 的 \\begin{array} ... \\end{array})
             processed = processed.replace(/(?<!\\$)\\\\begin\\{(aligned|array|matrix|pmatrix|bmatrix|vmatrix|cases|gather|equation\\*?)\\}([\\s\\S]*?)\\\\end\\{\\1\\}(?!\\$)/g, (m) => {
@@ -600,7 +699,7 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
                     const maxW = c.clientWidth;
                     const scrollW = katexDisp.scrollWidth;
                     if (maxW > 0 && scrollW > maxW) {
-                        const ratio = Math.max(0.58, (maxW / scrollW) * 0.94);
+                        const ratio = Math.max(0.55, (maxW / scrollW) * 0.94);
                         katexDisp.style.setProperty('font-size', `${ratio.toFixed(3)}em`, 'important');
                     }
                 });
@@ -608,7 +707,52 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
             fitWideMath();
             window.addEventListener('resize', fitWideMath);
             window.addEventListener('beforeprint', fitWideMath);
+
+            // 轻量级离线代码块语法高亮 (无外部 CDN 依赖)
+            function highlightCodeBlocks() {
+                const kwRe = /\\b(def|class|return|import|from|as|if|elif|else|for|while|in|not|and|or|try|except|with|lambda|yield|async|await|True|False|None|const|let|var|function|export|public|private|struct|template|typename|int|float|double|void|bool|auto|echo|fi|then|do|done)\\b/g;
+                contentEl.querySelectorAll('pre code').forEach(block => {
+                    let src = block.textContent || '';
+                    const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const tokens = [];
+                    src = src.replace(/(#[^\\n]*|\\/\\/[^\\n]*|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')/g, (m) => {
+                        const cls = (m.startsWith('#') || m.startsWith('//')) ? 'hl-cmt' : 'hl-str';
+                        const id = `HLTOK${tokens.length}ZZZ`;
+                        tokens.push(`<span class="${cls}">${esc(m)}</span>`);
+                        return id;
+                    });
+                    let out = esc(src);
+                    out = out.replace(kwRe, '<span class="hl-kw">$1</span>');
+                    out = out.replace(/\\b(\\d+(?:\\.\\d+)?)\\b/g, '<span class="hl-num">$1</span>');
+                    out = out.replace(/HLTOK(\\d+)ZZZ/g, (_, i) => tokens[parseInt(i)] || '');
+                    block.innerHTML = out;
+                });
+            }
+            highlightCodeBlocks();
+
+            // 自动构建浮动大纲目录 (TOC)
+            const headings = Array.from(contentEl.querySelectorAll('h1, h2, h3'));
+            const tocList = document.getElementById('toc-list');
+            const tocToggle = document.getElementById('toc-toggle');
+            if (headings.length >= 2 && tocList && tocToggle) {
+                headings.forEach((h, idx) => {
+                    if (!h.id) h.id = `heading-${idx}`;
+                    const a = document.createElement('a');
+                    a.href = `#${h.id}`;
+                    a.className = `toc-item toc-${h.tagName.toLowerCase()}`;
+                    a.textContent = h.textContent.trim();
+                    a.onclick = () => {
+                        if (window.innerWidth < 1100) document.getElementById('toc-drawer')?.classList.remove('open');
+                    };
+                    tocList.appendChild(a);
+                });
+                tocToggle.style.display = 'inline-flex';
+            }
         });
+
+        function toggleToc() {
+            document.getElementById('toc-drawer')?.classList.toggle('open');
+        }
     </script>
 </body>
 </html>
@@ -687,4 +831,5 @@ def build_html_template(
         .replace('\u2028', '\\u2028')
         .replace('\u2029', '\\u2029')
     )
-    return BASE_HTML_TEMPLATE.replace('__TITLE__', title).replace('__RAW_MD_PLACEHOLDER__', json_str)
+    safe_title = _html.escape(title)
+    return BASE_HTML_TEMPLATE.replace('__TITLE__', safe_title).replace('__RAW_MD_PLACEHOLDER__', json_str)

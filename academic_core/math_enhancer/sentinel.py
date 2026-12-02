@@ -59,10 +59,12 @@ def isolate_math(text: str) -> Tuple[str, Dict[str, str]]:
     t0 = re.sub(r'```[\s\S]*?```', _mask_code, text)
     t0 = re.sub(r'`[^`\n]+`', _mask_code, t0)
 
-    # 1. 先提取块级公式 $$ ... $$
+    # 1. 先提取块级公式 $$ ... $$ 与 \[ ... \]
     t1 = re.sub(r'\$\$([\s\S]*?)\$\$', repl_block, t0)
-    # 2. 再提取行内公式 $ ... $ (忽略转义 \$)
+    t1 = re.sub(r'\\\[([\s\S]*?)\\\]', repl_block, t1)
+    # 2. 再提取行内公式 $ ... $ 与 \( ... \) (忽略转义 \$)
     t2 = re.sub(r'(?<!\\)(?<!\$)\$(?!\$)([^\$\n\r]+?)(?<!\\)(?<!\$)\$(?!\$)', repl_inline, t1)
+    t2 = re.sub(r'\\\(([^\n\r]*?)\\\)', repl_inline, t2)
 
     # 3. 还原代码块占位符
     for ck, cv in code_tokens.items():
@@ -176,13 +178,52 @@ def sanitize_and_repair_markdown(text: str) -> str:
     return text
 
 
+def split_logical_blocks(text: str) -> List[str]:
+    """
+    按空行切分逻辑块，同时严格保护代码块 (```...```) 与块级公式 ($$...$$ / \\[...\\]) 内部空行不被误切。
+    """
+    if not text or not text.strip():
+        return []
+    raw_lines = text.splitlines()
+    blocks: List[str] = []
+    buf: List[str] = []
+    in_code = False
+    in_math = False
+
+    for line in raw_lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+        elif not in_code:
+            if stripped == "$$" or stripped == r"\[":
+                in_math = not in_math
+            elif stripped == r"\]" and in_math:
+                in_math = False
+
+        if stripped == "" and not in_code and not in_math:
+            if buf:
+                blk = "\n".join(buf).strip()
+                if blk:
+                    blocks.append(blk)
+                buf = []
+        else:
+            buf.append(line)
+
+    if buf:
+        blk = "\n".join(buf).strip()
+        if blk:
+            blocks.append(blk)
+
+    return blocks
+
+
 def inject_paragraph_anchors(text: str) -> Tuple[str, List[str]]:
     """
     【双语对齐锚点注入】
-    在每个原文段落（以空行分隔的块）前插入 ASCII 锚点 PARAxZZZ。
+    在每个原文段落（安全切分的逻辑块）前插入 ASCII 锚点 PARAxZZZ。
     返回: (带锚点文本, 原文非空段落列表)
     """
-    blocks = [b.strip() for b in text.split("\n\n") if b.strip()]
+    blocks = split_logical_blocks(text)
     out = [f"{_para_anchor(idx)}\n{blk}" for idx, blk in enumerate(blocks)]
     return "\n\n".join(out), blocks
 
@@ -212,6 +253,59 @@ def split_by_paragraph_anchors(text: str, expected: int) -> Optional[List[str]]:
         return None
 
     return [segments[i] for i in range(expected)]
+
+
+def align_by_paragraph_anchors(text: str, orig_blocks: List[str]) -> Optional[List[Tuple[str, str]]]:
+    """
+    【容错型段落锚点对齐】
+    在 split_by_paragraph_anchors 基础上支持局部缺失锚点容错：
+    - 若全部锚点完整，返回 1:1 [(orig_i, trans_i), ...]
+    - 若仅个别锚点被模型合并/遗漏，仅将缺失锚点与前一个有效锚点局部合并，其余段落仍保持 1:1 对齐
+    - 若完全未找到有效锚点，返回 None 交由上层块级降级
+    """
+    expected = len(orig_blocks)
+    if expected <= 0:
+        return None
+
+    matches = list(PARA_ANCHOR_RE.finditer(text))
+    if not matches:
+        return None
+
+    segments: Dict[int, str] = {}
+    for idx, m in enumerate(matches):
+        tid = int(m.group(1))
+        if not (0 <= tid < expected):
+            continue
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        seg = text[start:end].strip()
+        if tid not in segments:
+            segments[tid] = seg
+
+    if not segments:
+        return None
+
+    if set(segments.keys()) == set(range(expected)):
+        return [(orig_blocks[i], segments[i]) for i in range(expected)]
+
+    # 局部容错合并：按有序出现的锚点切分 orig_blocks 区间
+    present_ids = sorted(segments.keys())
+    pairs: List[Tuple[str, str]] = []
+    if present_ids[0] > 0:
+        # 开头有缺失锚点时，将 0..present_ids[0] 合并到第一个有效锚点
+        merged_orig = "\n\n".join(orig_blocks[: present_ids[0] + 1])
+        pairs.append((merged_orig, segments[present_ids[0]]))
+        start_pos = 1
+    else:
+        start_pos = 0
+
+    for idx in range(start_pos, len(present_ids)):
+        cur_id = present_ids[idx]
+        next_id = present_ids[idx + 1] if idx + 1 < len(present_ids) else expected
+        merged_orig = "\n\n".join(orig_blocks[cur_id:next_id])
+        pairs.append((merged_orig, segments[cur_id]))
+
+    return pairs
 
 
 def strip_paragraph_anchors(text: str) -> str:

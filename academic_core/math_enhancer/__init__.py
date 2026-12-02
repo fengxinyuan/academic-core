@@ -6,8 +6,10 @@ from academic_core.math_enhancer.sentinel import (
     verify_and_recover_math,
     formula_fingerprint,
     sanitize_and_repair_markdown,
+    split_logical_blocks,
     inject_paragraph_anchors,
     split_by_paragraph_anchors,
+    align_by_paragraph_anchors,
     strip_paragraph_anchors,
 )
 
@@ -18,7 +20,9 @@ __all__ = [
     "verify_and_recover_math",
     "formula_fingerprint",
     "sanitize_and_repair_markdown",
+    "split_logical_blocks",
     "inject_paragraph_anchors",
     "split_by_paragraph_anchors",
+    "align_by_paragraph_anchors",
     "strip_paragraph_anchors",
 ]

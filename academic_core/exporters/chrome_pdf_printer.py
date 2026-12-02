@@ -33,6 +33,11 @@ class ChromePDFPrinter:
         with open(temp_html, "w", encoding="utf-8") as f:
             f.write(html)
 
+        doc_len = len(markdown_text)
+        math_hints = markdown_text.count("$$") + markdown_text.count("$") // 2
+        budget_ms = min(30000, max(8000, 8000 + (doc_len // 15000) * 2000 + math_hints * 15))
+        proc_timeout = min(180, max(60, 60 + doc_len // 5000))
+
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as user_data_dir:
             cmd = [
                 self.browser,
@@ -42,7 +47,7 @@ class ChromePDFPrinter:
                 f"--user-data-dir={user_data_dir}",
                 "--allow-file-access-from-files",
                 "--enable-local-file-accesses",
-                "--virtual-time-budget=8000",
+                f"--virtual-time-budget={budget_ms}",
                 f"--print-to-pdf={os.path.abspath(output_pdf_path)}",
             ]
 
@@ -58,7 +63,7 @@ class ChromePDFPrinter:
 
             cmd.append(f"file:///{os.path.abspath(temp_html).replace(os.sep, '/')}")
 
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=proc_timeout)
             if res.returncode != 0:
                 raise RuntimeError(f"Chrome 打印失败 (code {res.returncode}): {res.stderr}")
 
