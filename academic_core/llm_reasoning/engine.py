@@ -227,7 +227,7 @@ class AcademicLLMEngine:
 
         for attempt in range(max_attempts):
             try:
-                resp = session.post(self.api_url, headers=headers, json=payload, timeout=(15, 150))
+                resp = session.post(self.api_url, headers=headers, json=payload, timeout=(15, 300))
                 if resp.status_code == 200:
                     choice = resp.json()["choices"][0]
                     if choice.get("finish_reason") == "length":
