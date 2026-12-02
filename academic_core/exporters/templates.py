@@ -133,7 +133,78 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
         .toolbar-controls {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 8px;
+        }
+        .toolbar-select {
+            padding: 5px 10px;
+            border: 1px solid var(--border-color);
+            background: var(--container-bg);
+            color: var(--text-color);
+            border-radius: 6px;
+            font-size: 12.5px;
+            font-weight: 500;
+            cursor: pointer;
+            outline: none;
+            transition: border-color 0.15s;
+        }
+        .toolbar-select:hover, .toolbar-select:focus {
+            border-color: var(--accent-color);
+        }
+        .settings-wrap {
+            position: relative;
+        }
+        .settings-btn {
+            padding: 5px 10px !important;
+            border: 1px solid var(--border-color) !important;
+            background: var(--container-bg) !important;
+            border-radius: 6px !important;
+            font-weight: 500;
+        }
+        .settings-btn:hover {
+            border-color: var(--accent-color) !important;
+        }
+        .settings-popover {
+            position: absolute;
+            right: 0;
+            top: calc(100% + 8px);
+            width: 236px;
+            padding: 12px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--border-color);
+            background: var(--container-bg);
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+            display: none;
+            z-index: 1002;
+        }
+        .settings-popover.open {
+            display: block;
+        }
+        .settings-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 5px 0;
+        }
+        .settings-row + .settings-row {
+            border-top: 1px solid var(--border-color);
+            margin-top: 4px;
+            padding-top: 9px;
+        }
+        .settings-label {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text-en);
+        }
+        .settings-val {
+            font-size: 11px;
+            min-width: 42px;
+            text-align: center;
+            font-weight: 600;
+            opacity: 0.85;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
         }
         .btn-group {
             display: flex;
@@ -484,26 +555,40 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
     <div class="toolbar" id="toolbar" style="display:none;">
         <div class="toolbar-title">__TITLE__</div>
         <div class="toolbar-controls">
-            <div class="btn-group">
-                <button class="btn-mode active" id="btn-side" onclick="setViewMode('side-by-side')">📖 左右分栏</button>
-                <button class="btn-mode" id="btn-stack" onclick="setViewMode('stacked')">📄 逐段流式</button>
-                <button class="btn-mode" id="btn-trans" onclick="setViewMode('trans-only')">🇨🇳 仅看译文</button>
-                <button class="btn-mode" id="btn-orig" onclick="setViewMode('orig-only')">🇬🇧 仅看原文</button>
-            </div>
-            <div class="btn-group">
-                <button class="btn-tool" onclick="changeFontSize(-0.5)" title="缩小字号">字 -</button>
-                <span id="font-size-label" style="font-size: 11px; padding: 2px 4px; font-weight: 600; opacity: 0.8; display: inline-flex; align-items: center;">14.5px</span>
-                <button class="btn-tool" onclick="changeFontSize(0.5)" title="放大字号">字 +</button>
-            </div>
-            <div class="btn-group">
-                <button class="btn-tool" onclick="changeContentWidth(-5)" title="缩减页面版心宽度">宽 -</button>
-                <span id="width-label" style="font-size: 11px; padding: 2px 4px; font-weight: 600; opacity: 0.8; display: inline-flex; align-items: center;">95%</span>
-                <button class="btn-tool" onclick="changeContentWidth(5)" title="增加页面版心宽度">宽 +</button>
-            </div>
-            <div class="btn-group">
-                <button class="btn-tool" onclick="setTheme('light')" title="浅色明亮">☀️</button>
-                <button class="btn-tool" onclick="setTheme('sepia')" title="羊皮纸护眼">📜</button>
-                <button class="btn-tool" onclick="setTheme('dark')" title="深色夜间">🌙</button>
+            <select class="toolbar-select" id="view-mode-select" onchange="setViewMode(this.value)" title="切换阅读模式 (快捷键 M)">
+                <option value="side-by-side">📖 左右分栏</option>
+                <option value="stacked">📄 逐段流式</option>
+                <option value="trans-only">🇨🇳 仅看译文</option>
+                <option value="orig-only">🇬🇧 仅看原文</option>
+            </select>
+            <div class="settings-wrap" id="settings-wrap">
+                <button class="btn-tool settings-btn" id="settings-toggle" onclick="toggleSettings(event)" title="排版与主题设置">Aa 排版 ▾</button>
+                <div class="settings-popover" id="settings-popover" onclick="event.stopPropagation()">
+                    <div class="settings-row">
+                        <span class="settings-label">主题</span>
+                        <div class="btn-group">
+                            <button class="btn-tool active" id="theme-btn-light" onclick="setTheme('light')" title="浅色明亮">☀️</button>
+                            <button class="btn-tool" id="theme-btn-sepia" onclick="setTheme('sepia')" title="羊皮纸护眼">📜</button>
+                            <button class="btn-tool" id="theme-btn-dark" onclick="setTheme('dark')" title="深色夜间">🌙</button>
+                        </div>
+                    </div>
+                    <div class="settings-row">
+                        <span class="settings-label">字号</span>
+                        <div class="btn-group">
+                            <button class="btn-tool" onclick="changeFontSize(-0.5)" title="缩小字号">－</button>
+                            <span id="font-size-label" class="settings-val">14.5px</span>
+                            <button class="btn-tool" onclick="changeFontSize(0.5)" title="放大字号">＋</button>
+                        </div>
+                    </div>
+                    <div class="settings-row">
+                        <span class="settings-label">版宽</span>
+                        <div class="btn-group">
+                            <button class="btn-tool" onclick="changeContentWidth(-5)" title="缩减页面版心宽度">－</button>
+                            <span id="width-label" class="settings-val">95%</span>
+                            <button class="btn-tool" onclick="changeContentWidth(5)" title="增加页面版心宽度">＋</button>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -518,27 +603,62 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
         let currentFontSize = 14.5;
         let currentContentWidth = 95;
 
+        const VIEW_MODES = ['side-by-side', 'stacked', 'trans-only', 'orig-only'];
+
         function setViewMode(mode) {
+            if (!VIEW_MODES.includes(mode)) mode = 'side-by-side';
             const currentTheme = document.body.className.match(/theme-\\w+/)?.[0] || '';
             document.body.className = `mode-${mode} ${currentTheme}`.trim();
-            ['side', 'stack', 'trans', 'orig'].forEach(k => {
-                const btn = document.getElementById(`btn-${k}`);
-                if (btn) btn.classList.remove('active');
-            });
-            if (mode === 'side-by-side') document.getElementById('btn-side')?.classList.add('active');
-            if (mode === 'stacked') document.getElementById('btn-stack')?.classList.add('active');
-            if (mode === 'trans-only') document.getElementById('btn-trans')?.classList.add('active');
-            if (mode === 'orig-only') document.getElementById('btn-orig')?.classList.add('active');
+            const sel = document.getElementById('view-mode-select');
+            if (sel && sel.value !== mode) sel.value = mode;
+            try { localStorage.setItem('academic_view_mode', mode); } catch(e){}
         }
 
         function setTheme(theme) {
+            if (!['light', 'sepia', 'dark'].includes(theme)) theme = 'light';
             const currentMode = document.body.className.match(/mode-[\\w-]+/)?.[0] || 'mode-side-by-side';
             if (theme === 'light') {
                 document.body.className = currentMode;
             } else {
                 document.body.className = `${currentMode} theme-${theme}`.trim();
             }
+            ['light', 'sepia', 'dark'].forEach(t => {
+                document.getElementById(`theme-btn-${t}`)?.classList.toggle('active', t === theme);
+            });
+            try { localStorage.setItem('academic_theme', theme); } catch(e){}
         }
+
+        function toggleSettings(e) {
+            if (e) e.stopPropagation();
+            document.getElementById('settings-popover')?.classList.toggle('open');
+        }
+
+        document.addEventListener('click', (e) => {
+            const wrap = document.getElementById('settings-wrap');
+            const pop = document.getElementById('settings-popover');
+            if (pop && pop.classList.contains('open') && wrap && !wrap.contains(e.target)) {
+                pop.classList.remove('open');
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            const tag = (e.target && e.target.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+            if (e.key === 'm' || e.key === 'M') {
+                const sel = document.getElementById('view-mode-select');
+                if (sel && document.getElementById('toolbar')?.style.display !== 'none') {
+                    const nextIdx = (VIEW_MODES.indexOf(sel.value) + 1) % VIEW_MODES.length;
+                    setViewMode(VIEW_MODES[nextIdx]);
+                }
+            } else if (e.key === 't' || e.key === 'T') {
+                if (document.getElementById('toc-toggle')?.style.display !== 'none') {
+                    toggleToc();
+                }
+            } else if (e.key === 'Escape') {
+                document.getElementById('settings-popover')?.classList.remove('open');
+                document.getElementById('toc-drawer')?.classList.remove('open');
+            }
+        });
 
         function changeFontSize(delta) {
             currentFontSize = Math.max(12, Math.min(22, Math.round((currentFontSize + delta) * 10) / 10));
@@ -669,6 +789,12 @@ BASE_HTML_TEMPLATE = """<!DOCTYPE html>
                 });
                 // 恢复用户持久化偏好
                 try {
+                    const savedMode = localStorage.getItem('academic_view_mode');
+                    if (savedMode) setViewMode(savedMode);
+
+                    const savedTheme = localStorage.getItem('academic_theme');
+                    if (savedTheme) setTheme(savedTheme);
+
                     const savedSize = parseFloat(localStorage.getItem('academic_font_size'));
                     if (savedSize && !isNaN(savedSize)) {
                         currentFontSize = savedSize;

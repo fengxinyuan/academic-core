@@ -17,7 +17,7 @@ import hashlib
 import logging
 import threading
 import requests
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
 from academic_core.config import (
@@ -261,6 +261,41 @@ class AcademicLLMEngine:
         return content
 
     @staticmethod
+    def _split_paper_references(text: str) -> Tuple[str, str]:
+        """
+        将学术论文末尾的 References / Bibliography 章节分离出来，避免送入大模型浪费 Token 或误译作者/期刊名。
+        仅在文档后半段（>= 35% 位置）匹配独立参考文献标题，防止误伤正文或目录。
+        """
+        m = re.search(
+            r'(?im)^(#{1,3}\s*(?:References|Bibliography|Works\s+Cited|参考文献)\s*)$',
+            text,
+        )
+        if not m:
+            return text, ""
+        if m.start() < int(len(text) * 0.35):
+            return text, ""
+        body = text[: m.start()].rstrip()
+        refs = text[m.start() :].strip()
+        return body, refs
+
+    @staticmethod
+    def _extract_paper_global_context(text: str, max_chars: int = 450) -> str:
+        """
+        为多切片并发翻译提取轻量全局论文语境（标题/摘要首段 + 高频英文缩写），提升跨节指代与缩写一致性。
+        """
+        blocks = [b for b in split_logical_blocks(text[:3000]) if not _is_pure_structural_block(b)]
+        summary_snippet = " ".join(blocks[:2]).strip()
+        if len(summary_snippet) > max_chars:
+            summary_snippet = summary_snippet[:max_chars] + "..."
+        acronyms = sorted(set(re.findall(r'\b[A-Z]{2,6}\b', text[:8000])))[:15]
+        parts = []
+        if summary_snippet:
+            parts.append(f"论文主旨：{summary_snippet}")
+        if acronyms:
+            parts.append(f"常见缩写（请保持前后译法/保留方式一致）：{', '.join(acronyms)}")
+        return "\n".join(parts)
+
+    @staticmethod
     def _extract_tail_context(text: str, max_chars: int = 220) -> str:
         """提取上一分块末尾的非结构性自然语言文本，作为只读上下文指代参考"""
         blocks = [b for b in split_logical_blocks(text) if not _is_pure_structural_block(b)]
@@ -431,8 +466,19 @@ class AcademicLLMEngine:
             return ""
 
         task_key = task.lower().strip()
+        is_paper = task_key in ("paper", "academic_paper")
         if use_math_sentinel is None:
-            use_math_sentinel = task_key in ("paper", "academic_paper", "textbook", "textbook_translation")
+            use_math_sentinel = is_paper or task_key in ("textbook", "textbook_translation")
+
+        refs_section = ""
+        working_content = raw_content
+        if is_paper:
+            working_content, refs_section = self._split_paper_references(raw_content)
+            if refs_section:
+                logger.info("检测到论文参考文献章节，已自动剥离并原样保留以节省 Token 并防止作者/期刊名误译。")
+
+        if not working_content.strip():
+            return refs_section
 
         is_mock = self.provider in ("mock", "test")
         system_prompt = get_task_prompt(task_key, target_lang=target_lang) if not is_mock else ""
@@ -443,8 +489,12 @@ class AcademicLLMEngine:
                 "你只需要输出目标语言译文，并在每段译文正上方原样保留对应的 `PARAxZZZ` 锚点，严禁遗漏、合并或复述英文原文。"
             )
 
-        chunks = self._split_into_chunks(raw_content, max_chars=self.max_chunk_chars)
+        chunks = self._split_into_chunks(working_content, max_chars=self.max_chunk_chars)
         total_chunks = len(chunks)
+        if is_paper and total_chunks > 1 and not is_mock:
+            global_ctx = self._extract_paper_global_context(working_content)
+            if global_ctx:
+                system_prompt += f"\n\n【全篇只读语境（仅供术语与缩写对齐，严禁重复输出）】：\n{global_ctx}"
         glossary_sig = json.dumps(glossary or {}, sort_keys=True, ensure_ascii=False)
 
         def _execute_with_chunk_cache(idx: int, txt: str) -> str:
@@ -497,5 +547,8 @@ class AcademicLLMEngine:
         # 通用去噪：清除可能残留的客套结束语（限定整行匹配，避免误伤正文词句）
         result = re.sub(r'(?m)^[ \t]*>\s*📝\s*\*\*下节预告\*\*.*$', '', result)
         result = re.sub(r'(?m)^[ \t]*\*?[（(]?讲义完[)）]?\*?[ \t]*$', '', result)
+
+        if refs_section:
+            result = f"{result.strip()}\n\n{refs_section}".strip()
 
         return result.strip()

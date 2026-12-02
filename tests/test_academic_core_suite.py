@@ -577,6 +577,37 @@ def test_11_engine_anchor_tolerance_delimiters_and_toc():
         shutil.rmtree(temp_md_dir, ignore_errors=True)
 
 
+def test_12_compact_toolbar_and_paper_refs_skip():
+    print("\n[测试 12/12] 精简阅读栏与论文参考文献直通优化...", flush=True)
+    from academic_core.exporters.templates import build_html_template
+
+    # 1. HTML 精简控制栏：视图下拉框 + 排版设置弹出层 + 主题持久化
+    html_out = build_html_template("# Paper\n\nBody", title="Paper")
+    assert 'id="view-mode-select"' in html_out
+    assert 'id="settings-popover"' in html_out
+    assert "academic_theme" in html_out and "academic_view_mode" in html_out
+
+    # 2. 论文参考文献自动剥离与原样保留
+    paper_md = (
+        "# Efficient Transformers\n\n"
+        "## Abstract\n\nWe study attention mechanisms in LLM and SSM architectures.\n\n"
+        "## Method\n\nOur method scales linearly with sequence length.\n\n"
+        "## References\n\n[1] Vaswani et al., Attention Is All You Need, NeurIPS 2017."
+    )
+    body, refs = AcademicLLMEngine._split_paper_references(paper_md)
+    assert "## Method" in body and "## References" not in body
+    assert refs.startswith("## References")
+
+    global_ctx = AcademicLLMEngine._extract_paper_global_context(body)
+    assert "LLM" in global_ctx and "SSM" in global_ctx
+
+    mock_llm = AcademicLLMEngine(provider="mock")
+    out = mock_llm.process_academic_task(paper_md, task="paper", bilingual=True)
+    assert "[译文] ## Method" in out
+    assert "[1] Vaswani et al., Attention Is All You Need, NeurIPS 2017." in out
+    assert "[译文] [1] Vaswani" not in out
+
+
 if __name__ == "__main__":
     test_1_converters()
     test_2_vision_ocr_and_mineru_assembly()
@@ -589,4 +620,5 @@ if __name__ == "__main__":
     test_9_glossary_and_chunk_cache()
     test_10_general_code_currency_and_inline_matrix_rendering()
     test_11_engine_anchor_tolerance_delimiters_and_toc()
-    print("\n🎉 academic_core 2.1 全部 11 大核心端到端测试通过，0 缺陷！")
+    test_12_compact_toolbar_and_paper_refs_skip()
+    print("\n🎉 academic_core 2.1 全部 12 大核心端到端测试通过，0 缺陷！")
