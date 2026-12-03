@@ -79,7 +79,13 @@ def main():
     logging.basicConfig(level=log_level, format="%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
 
     os.makedirs(args.output, exist_ok=True)
-    checkpoint_file = os.path.join(args.output, ".checkpoint.json")
+    is_batch_run = args.merge or os.path.isdir(args.input) or any(c in args.input for c in ("*", "?", "["))
+    if is_batch_run:
+        checkpoint_file = os.path.join(args.output, ".checkpoint.json")
+    else:
+        os.makedirs("cache_chunks", exist_ok=True)
+        in_stem = os.path.splitext(os.path.basename(os.path.abspath(args.input)))[0]
+        checkpoint_file = os.path.join("cache_chunks", f"{in_stem}.checkpoint.json")
     if args.reset_checkpoint and os.path.exists(checkpoint_file):
         try:
             os.remove(checkpoint_file)

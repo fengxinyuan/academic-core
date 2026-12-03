@@ -81,6 +81,7 @@ class AcademicPipeline:
         ensure_md_for_merge: bool = False,
         auto_glossary: bool = False,
         resume: bool = True,
+        flat_output: bool = True,
     ) -> Dict[str, str]:
         """
         处理单一输入（支持 .pdf, .one, .docx, .pptx, .epub, .ipynb, .tex, .md, .zip/.tar, 照片或照片目录），
@@ -134,13 +135,6 @@ class AcademicPipeline:
                 target_lang=self.target_lang,
                 existing_glossary=glossary,
             )
-            try:
-                os.makedirs(output_dir, exist_ok=True)
-                g_path = os.path.join(output_dir, f"{base_name}_glossary.json")
-                with open(g_path, "w", encoding="utf-8") as gfp:
-                    json.dump(glossary, gfp, ensure_ascii=False, indent=2)
-            except Exception:
-                pass
 
         if self.use_llm and self.llm is not None:
             healed_text = self.llm.process_academic_task(
@@ -161,14 +155,29 @@ class AcademicPipeline:
             healed_text = LatexCleaner.clean(healed_text)
 
         title_m = re.search(r'^#\s+(.+)$', healed_text, flags=re.MULTILINE)
-        doc_title = title_m.group(1).strip() if title_m else base_name
+        raw_doc_title = title_m.group(1).strip() if title_m else base_name
+        doc_title = re.sub(r'<[^>]+>', '', raw_doc_title).strip() or base_name
+        out_stem = (
+            self._sanitize_output_stem(doc_title, fallback=base_name)
+            if self.task in ("paper", "academic_paper")
+            else base_name
+        )
+
+        if auto_glossary and glossary:
+            try:
+                os.makedirs(output_dir, exist_ok=True)
+                g_path = os.path.join(output_dir, f"{out_stem}_glossary.json")
+                with open(g_path, "w", encoding="utf-8") as gfp:
+                    json.dump(glossary, gfp, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
 
         output_files: Dict[str, str] = {}
 
-        # 5. 多格式出版级交付（透传 assets_dir 保证论文/教材插图零裂图）
+        # 5. 多格式出版级交付（单篇直出平铺，多篇合订时分 md/html/pdf 子目录）
         if "md" in fmts or "markdown" in fmts:
-            md_dir = os.path.join(output_dir, "md")
-            out_md = os.path.join(md_dir, f"{base_name}.md")
+            md_dir = output_dir if flat_output else os.path.join(output_dir, "md")
+            out_md = os.path.join(md_dir, f"{out_stem}.md")
             self.md_exporter.export(
                 healed_text,
                 out_md,
@@ -179,8 +188,8 @@ class AcademicPipeline:
             output_files["md"] = out_md
 
         if "html" in fmts:
-            html_dir = os.path.join(output_dir, "html")
-            out_html = os.path.join(html_dir, f"{base_name}.html")
+            html_dir = output_dir if flat_output else os.path.join(output_dir, "html")
+            out_html = os.path.join(html_dir, f"{out_stem}.html")
             self.html_exporter.export(
                 healed_text,
                 out_html,
@@ -191,8 +200,8 @@ class AcademicPipeline:
             output_files["html"] = out_html
 
         if "pdf" in fmts:
-            pdf_dir = os.path.join(output_dir, "pdf")
-            out_pdf = os.path.join(pdf_dir, f"{base_name}.pdf")
+            pdf_dir = output_dir if flat_output else os.path.join(output_dir, "pdf")
+            out_pdf = os.path.join(pdf_dir, f"{out_stem}.pdf")
             self.pdf_printer.print_markdown(
                 healed_text,
                 out_pdf,
@@ -205,10 +214,21 @@ class AcademicPipeline:
         self.tracker.mark_completed(
             base_name,
             primary_out,
-            metadata={"formats": list(output_files.keys()), "md_path": output_files.get("md", "")},
+            metadata={"title": doc_title, "formats": list(output_files.keys()), "md_path": output_files.get("md", "")},
         )
 
         return output_files
+
+    @staticmethod
+    def _sanitize_output_stem(title: str, fallback: str, max_len: int = 140) -> str:
+        """将提取的论文标题清洗为跨平台安全的文件名主干"""
+        clean = re.sub(r'<[^>]+>', '', title or '')
+        clean = clean.replace(': ', ' - ').replace(':', ' - ')
+        clean = re.sub(r'[\\/*?"<>|]', '', clean)
+        clean = re.sub(r'\s+', ' ', clean).strip().rstrip('.')
+        if not clean:
+            return fallback
+        return clean[:max_len].rstrip() if len(clean) > max_len else clean
 
     @staticmethod
     def _strip_frontmatter(md_text: str) -> str:
@@ -246,11 +266,12 @@ class AcademicPipeline:
         results: List[Dict[str, str]] = []
         sections: List[Dict[str, str]] = []
 
+        use_flat = len(files) == 1 and not merge_monograph
         logger.info(f"=== academic_core 启动流水线 (共 {len(files)} 项任务, 交付格式: {export_formats}) ===")
         for i, fpath in enumerate(files):
             fname = os.path.basename(os.path.abspath(fpath))
             base_name = fname if os.path.isdir(fpath) else os.path.splitext(fname)[0]
-            default_md_path = os.path.join(output_dir, "md", f"{base_name}.md")
+            default_md_path = os.path.join(output_dir if use_flat else os.path.join(output_dir, "md"), f"{base_name}.md")
 
             if resume and self.tracker.is_completed(base_name):
                 logger.info(f"[{i + 1}/{len(files)}] 命中已完成检查点，跳过: {fname}")
@@ -273,6 +294,7 @@ class AcademicPipeline:
                     ensure_md_for_merge=merge_monograph,
                     auto_glossary=auto_glossary,
                     resume=resume,
+                    flat_output=use_flat,
                 )
                 results.append(out_dict)
 
