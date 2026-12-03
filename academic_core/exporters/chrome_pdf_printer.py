@@ -38,39 +38,47 @@ class ChromePDFPrinter:
         budget_ms = min(30000, max(8000, 8000 + (doc_len // 15000) * 2000 + math_hints * 15))
         proc_timeout = min(180, max(60, 60 + doc_len // 5000))
 
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as user_data_dir:
-            cmd = [
-                self.browser,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-sandbox",
-                f"--user-data-dir={user_data_dir}",
-                "--allow-file-access-from-files",
-                "--enable-local-file-accesses",
-                f"--virtual-time-budget={budget_ms}",
-                f"--print-to-pdf={os.path.abspath(output_pdf_path)}",
-            ]
+        def _run_chrome(cur_budget_ms: int) -> None:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as user_data_dir:
+                cmd = [
+                    self.browser,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--run-all-compositor-stages-before-draw",
+                    f"--user-data-dir={user_data_dir}",
+                    "--allow-file-access-from-files",
+                    "--enable-local-file-accesses",
+                    f"--virtual-time-budget={cur_budget_ms}",
+                    f"--print-to-pdf={os.path.abspath(output_pdf_path)}",
+                ]
 
-            if show_page_numbers:
-                cmd.extend([
-                    "--print-to-pdf-no-header=false",
-                    '--header-template=<span></span>',
-                    '--footer-template=<div style="width: 100%; font-size: 8.5pt; font-family: sans-serif; color: #718096; text-align: center; border-top: 0.5px solid #e2e8f0; padding-top: 4px; margin-top: 10px;">'
-                    '<span class="pageNumber"></span> / <span class="totalPages"></span></div>',
-                ])
-            else:
-                cmd.append("--no-pdf-header-footer")
+                if show_page_numbers:
+                    cmd.extend([
+                        "--print-to-pdf-no-header=false",
+                        '--header-template=<span></span>',
+                        '--footer-template=<div style="width: 100%; font-size: 8.5pt; font-family: sans-serif; color: #718096; text-align: center; border-top: 0.5px solid #e2e8f0; padding-top: 4px; margin-top: 10px;">'
+                        '<span class="pageNumber"></span> / <span class="totalPages"></span></div>',
+                    ])
+                else:
+                    cmd.append("--no-pdf-header-footer")
 
-            cmd.append(f"file:///{os.path.abspath(temp_html).replace(os.sep, '/')}")
+                cmd.append(f"file:///{os.path.abspath(temp_html).replace(os.sep, '/')}")
 
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=proc_timeout)
-            if res.returncode != 0:
-                raise RuntimeError(f"Chrome 打印失败 (code {res.returncode}): {res.stderr}")
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=proc_timeout)
+                if res.returncode != 0:
+                    raise RuntimeError(f"Chrome 打印失败 (code {res.returncode}): {res.stderr}")
 
-        if os.path.exists(temp_html):
-            try:
-                os.remove(temp_html)
-            except Exception:
-                pass
+        try:
+            _run_chrome(budget_ms)
+            # 若正文较长但生成的 PDF 过小（说明 JS/KaTeX 尚未完成渲染即触发打印），自动加倍预算重试一次
+            if doc_len > 500 and os.path.exists(output_pdf_path) and os.path.getsize(output_pdf_path) < 40000:
+                _run_chrome(min(60000, max(25000, budget_ms * 2)))
+        finally:
+            if os.path.exists(temp_html):
+                try:
+                    os.remove(temp_html)
+                except Exception:
+                    pass
 
         return output_pdf_path

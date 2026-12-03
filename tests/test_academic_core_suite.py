@@ -456,6 +456,8 @@ def test_8_pipeline_e2e_bilingual_paper():
         assert os.path.exists(outputs["pdf"])
         assert os.path.exists(outputs["html"])
         assert os.path.exists(outputs["md"])
+        assert os.path.dirname(outputs["html"]) == os.path.join(temp_dir, "dist")
+        assert "Scaling Laws for Neural Language Models" in os.path.basename(outputs["html"])
         with open(outputs["html"], "r", encoding="utf-8") as fp:
             assert "bilingual-orig" in fp.read()
     finally:
@@ -607,6 +609,30 @@ def test_12_compact_toolbar_and_paper_refs_skip():
     assert "[译文] ## Method" in out
     assert "[1] Vaswani et al., Attention Is All You Need, NeurIPS 2017." in out
     assert "[译文] [1] Vaswani" not in out
+
+    # 3. 智能碎片合并：论文头部短块合并 + 引言署名合并 + 章节标题附着长段 + 跨栏断句续接
+    from academic_core.math_enhancer import merge_fragmented_blocks, split_logical_blocks
+    long_body = " ".join(["This section surveys agent architecture design in detail."] * 22)
+    frag_md = (
+        "REVIEW ARTICLE\n\n"
+        "# A Survey on Agents\n\n"
+        "Lei Wang, Chen Ma, Xueyang Feng, Zeyu Zhang\n\n"
+        "Renmin University of China, Beijing, 100872, China\n\n"
+        "© Higher Education Press 2025\n\n"
+        "## 1 Introduction\n\n"
+        "\"An autonomous agent senses its environment.\"\n\n"
+        "Franklin and Graesser (1997)\n\n"
+        "Evaluation strategies commonly used for\n\n"
+        "LLM-based autonomous agents are evolving.\n\n"
+        "## 2.1 Architecture Design\n\n"
+        f"{long_body}"
+    )
+    merged = merge_fragmented_blocks(split_logical_blocks(frag_md))
+    assert len(merged) == 4
+    assert "REVIEW ARTICLE" in merged[0] and "© Higher Education Press 2025" in merged[0]
+    assert "## 1 Introduction" in merged[1] and "Franklin and Graesser (1997)" in merged[1]
+    assert "used for LLM-based autonomous agents" in merged[2]
+    assert "## 2.1 Architecture Design" in merged[3] and "This section surveys" in merged[3]
 
 
 if __name__ == "__main__":

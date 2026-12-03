@@ -33,6 +33,7 @@ from academic_core.math_enhancer.sentinel import (
     isolate_math,
     verify_and_recover_math,
     split_logical_blocks,
+    merge_fragmented_blocks,
     inject_paragraph_anchors,
     align_by_paragraph_anchors,
     strip_paragraph_anchors,
@@ -322,7 +323,7 @@ class AcademicLLMEngine:
         """处理单个语义块：支持公式哨兵隔离、结构块前置剥离、容错段落锚点双语对齐、以及截断自动折半重试"""
         if self.provider in ("mock", "test"):
             if bilingual:
-                blocks = split_logical_blocks(chunk_text)
+                blocks = merge_fragmented_blocks(split_logical_blocks(chunk_text))
                 interleaved = []
                 for b in blocks:
                     if _is_pure_structural_block(b):
@@ -348,14 +349,14 @@ class AcademicLLMEngine:
         trans_indices: List[int] = []
         trans_orig_blocks: List[str] = []
 
-        # 1. 双语模式：前置剥离纯公式/纯图片等结构块，仅对自然语言段落注入 1:1 段落对齐锚点
+        # 1. 双语模式：合并碎片化短块与标题，前置剥离纯公式/纯图片等结构块，再注入 1:1 段落对齐锚点
         if bilingual:
-            all_blocks = split_logical_blocks(chunk_text)
+            all_blocks = merge_fragmented_blocks(split_logical_blocks(chunk_text))
             trans_indices = [i for i, b in enumerate(all_blocks) if not _is_pure_structural_block(b)]
             if not trans_indices:
                 return "\n\n".join(all_blocks)
             trans_orig_blocks = [all_blocks[i] for i in trans_indices]
-            working_text, trans_orig_blocks = inject_paragraph_anchors("\n\n".join(trans_orig_blocks))
+            working_text, trans_orig_blocks = inject_paragraph_anchors("", blocks=trans_orig_blocks)
         else:
             working_text = chunk_text
 
@@ -410,7 +411,9 @@ class AcademicLLMEngine:
                 result_parts: List[str] = []
                 trans_set = set(trans_indices)
                 pair_idx = 0
+                trans_cursor = 0
                 skip_trans = 0
+                all_present = len(aligned_pairs) == len(trans_orig_blocks)
                 for idx, blk in enumerate(all_blocks):
                     if idx not in trans_set:
                         result_parts.append(blk)
@@ -421,13 +424,30 @@ class AcademicLLMEngine:
                         if pair_idx < len(aligned_pairs):
                             orig_p, trans_p = aligned_pairs[pair_idx]
                             pair_idx += 1
-                            skip_trans = max(0, len(orig_p.split("\n\n")) - 1)
-                            result_parts.append(
-                                f'<div class="bilingual-pair">\n'
-                                f'<div class="bilingual-orig">\n\n{orig_p}\n\n</div>\n'
-                                f'<div class="bilingual-trans">\n\n{trans_p}\n\n</div>\n'
-                                f'</div>'
-                            )
+                            if all_present:
+                                skip_trans = 0
+                                trans_cursor += 1
+                            else:
+                                consumed = 1
+                                acc = trans_orig_blocks[trans_cursor]
+                                while acc != orig_p and trans_cursor + consumed < len(trans_orig_blocks):
+                                    acc = acc + "\n\n" + trans_orig_blocks[trans_cursor + consumed]
+                                    consumed += 1
+                                trans_cursor += consumed
+                                skip_trans = consumed - 1
+                            if not trans_p.strip() and result_parts and '<div class="bilingual-pair">' in result_parts[-1]:
+                                result_parts[-1] = result_parts[-1].replace(
+                                    '</div>\n<div class="bilingual-trans">',
+                                    f'\n\n{orig_p}\n\n</div>\n<div class="bilingual-trans">',
+                                    1,
+                                )
+                            else:
+                                result_parts.append(
+                                    f'<div class="bilingual-pair">\n'
+                                    f'<div class="bilingual-orig">\n\n{orig_p}\n\n</div>\n'
+                                    f'<div class="bilingual-trans">\n\n{trans_p}\n\n</div>\n'
+                                    f'</div>'
+                                )
                 return "\n\n".join(result_parts)
             else:
                 # 兜底降级：锚点完全丢失时对非结构段落做块级对照，结构块仍单独保留

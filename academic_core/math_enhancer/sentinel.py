@@ -217,13 +217,128 @@ def split_logical_blocks(text: str) -> List[str]:
     return blocks
 
 
-def inject_paragraph_anchors(text: str) -> Tuple[str, List[str]]:
+def merge_fragmented_blocks(blocks: List[str], max_short_merge_chars: int = 900) -> List[str]:
+    """
+    智能合并碎片化逻辑块，避免双语对照模式下出现过多零散单行卡片：
+    1. 修复 MinerU 跨栏/分页导致的句子中段断裂（前块无句末标点且后块以小写字母续接，或前块以介词/连词结尾）；
+    2. 将章节标题（# / ## / ###）与其紧随的首段正文合并为同一对照单元（支持常规长段 <= 2400 字符）；
+    3. 将论文顶部短块（页眉、标题、作者、单位、版权）、引言署名（<= 120 字符）及连续短列表项合并为紧凑语义块。
+    """
+    if not blocks:
+        return []
+
+    def _is_struct(b: str) -> bool:
+        s = b.strip()
+        if not s or s in ("---", "***", "___"):
+            return True
+        if s.startswith("$$") and s.endswith("$$"):
+            return True
+        if re.match(r'^!\[[^\]]*\]\([^)]+\)$', s):
+            return True
+        if s.startswith('<div class="page-marker"') or s.startswith("<table"):
+            return True
+        return False
+
+    def _is_heading(b: str) -> bool:
+        s = b.strip()
+        return "\n" not in s and bool(re.match(r'^#{1,6}\s+\S', s))
+
+    def _is_bullet(b: str) -> bool:
+        s = b.strip()
+        return bool(re.match(r'^(?:[-*+•]\s|\d+\.\s)', s))
+
+    def _is_plain_prose(b: str) -> bool:
+        s = b.strip()
+        if _is_struct(s) or _is_heading(s):
+            return False
+        if re.match(r'^(?:[-*+•]\s|\d+\.\s|>\s|```)', s):
+            return False
+        return True
+
+    _TRAILING_CONNECTOR_RE = re.compile(
+        r'(?:^|\s)(?:for|of|in|to|and|or|the|a|an|with|by|from|as|on|at|into|that|which|where|when|via|using)$',
+        re.IGNORECASE,
+    )
+
+    def _is_mid_sentence(cur: str, nxt: str) -> bool:
+        if not (_is_plain_prose(cur) and _is_plain_prose(nxt)):
+            return False
+        c_end = cur.rstrip()
+        n_start = nxt.lstrip()
+        if not c_end or not n_start:
+            return False
+        if c_end[-1] in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ," and re.match(r'^[a-z(]', n_start):
+            return True
+        if _TRAILING_CONNECTOR_RE.search(c_end) and not re.match(r'^(?:Abstract|Keywords|Introduction|Conclusion)\b', n_start):
+            return True
+        return False
+
+    # Pass 1: 先修复跨页/跨栏断句续接，避免残缺半句被后续短块规则误合并
+    healed: List[str] = []
+    idx = 0
+    while idx < len(blocks):
+        cur = blocks[idx]
+        while idx + 1 < len(blocks) and _is_mid_sentence(cur, blocks[idx + 1]):
+            cur = f"{cur.rstrip()} {blocks[idx + 1].lstrip()}"
+            idx += 1
+        healed.append(cur)
+        idx += 1
+
+    # Pass 2: 合并碎片化头部、标题与短块
+    merged: List[str] = []
+    i = 0
+    while i < len(healed):
+        cur = healed[i]
+        if _is_struct(cur):
+            merged.append(cur)
+            i += 1
+            continue
+
+        while i + 1 < len(healed):
+            nxt = healed[i + 1]
+            if _is_struct(nxt):
+                break
+            # 1. 论文顶部极短标签（如 REVIEW ARTICLE）与主标题合并
+            if len(cur) <= 80 and not _is_heading(cur) and nxt.strip().startswith("# ") and len(cur) + len(nxt) <= max_short_merge_chars:
+                cur = f"{cur}\n\n{nxt}"
+                i += 1
+                continue
+            # 2. 标题附着到紧随的正文/作者块（支持常规学术长段落）
+            if _is_heading(cur) and not _is_heading(nxt) and len(cur) + len(nxt) <= 2400:
+                cur = f"{cur}\n\n{nxt}"
+                i += 1
+                continue
+            # 3. 紧随其后的极短署名/版权/标签（非完整长句）合并到当前块
+            if not _is_heading(nxt) and len(nxt) <= 120 and (len(nxt) <= 45 or not nxt.strip().endswith((".", "。", "!", "！", "?", "？"))) and len(cur) + len(nxt) <= 1200:
+                cur = f"{cur}\n\n{nxt}"
+                i += 1
+                continue
+            # 4. 连续短非完整句块合并（如论文头部的标题+作者+单位，或连续短子条目）
+            if len(cur) <= 450 and not _is_heading(nxt) and len(nxt) <= 260 and not nxt.strip().endswith((".", "。", "!", "！", "?", "？")) and len(cur) + len(nxt) <= max_short_merge_chars:
+                cur = f"{cur}\n\n{nxt}"
+                i += 1
+                continue
+            # 5. 连续中等长度列表子项合并（总长 <= 900）
+            if _is_bullet(cur) and _is_bullet(nxt) and len(cur) + len(nxt) <= 900:
+                cur = f"{cur}\n\n{nxt}"
+                i += 1
+                continue
+            break
+
+        merged.append(cur)
+        i += 1
+
+    return merged
+
+
+def inject_paragraph_anchors(text: str, blocks: Optional[List[str]] = None) -> Tuple[str, List[str]]:
     """
     【双语对齐锚点注入】
-    在每个原文段落（安全切分的逻辑块）前插入 ASCII 锚点 PARAxZZZ。
+    在每个原文段落（安全切分的逻辑块，或已合并的逻辑块列表）前插入 ASCII 锚点 PARAxZZZ。
     返回: (带锚点文本, 原文非空段落列表)
     """
-    blocks = split_logical_blocks(text)
+    if blocks is None:
+        blocks = split_logical_blocks(text)
     out = [f"{_para_anchor(idx)}\n{blk}" for idx, blk in enumerate(blocks)]
     return "\n\n".join(out), blocks
 
